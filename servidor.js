@@ -3,11 +3,20 @@ import { DatabaseSync } from "node:sqlite";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { readFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { PeriodoAlquiler } from "./alquiler.js";
 
 const raiz = new URL("./", import.meta.url);
-await mkdir(new URL("datos/", raiz), { recursive: true });
-const db = new DatabaseSync(fileURLToPath(new URL("datos/agrorenta.sqlite", raiz)));
+const host = process.env.HOST || "127.0.0.1";
+const publica = !["127.0.0.1","localhost","::1"].includes(host);
+const urlPublica = process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL;
+const origenPublico = urlPublica ? new URL(urlPublica).origin : null;
+if (publica && (!origenPublico?.startsWith("https://") || (process.env.DEMO_PASSWORD || "").length < 12)) {
+  throw new Error("Configura PUBLIC_ORIGIN o RENDER_EXTERNAL_URL con HTTPS y DEMO_PASSWORD de al menos 12 caracteres.");
+}
+const directorioDatos = process.env.DATA_DIR || fileURLToPath(new URL("datos/", raiz));
+await mkdir(directorioDatos, { recursive: true });
+const db = new DatabaseSync(resolve(directorioDatos,"agrorenta.sqlite"));
 db.exec(`
   PRAGMA foreign_keys=ON;
   PRAGMA journal_mode=WAL;
@@ -148,7 +157,7 @@ function estado(usuario) {
 function sesion(id,res) {
   const token = randomBytes(32).toString("hex");
   ejecutar("INSERT INTO sesiones VALUES(?,?,?)",token,id,Date.now()+86400000);
-  res.setHeader("Set-Cookie","agrorenta="+token+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400");
+  res.setHeader("Set-Cookie","agrorenta="+token+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400"+(publica?"; Secure":""));
 }
 function accion(nombre,d,usuario,token,res) {
   switch(nombre) {
@@ -168,7 +177,7 @@ function accion(nombre,d,usuario,token,res) {
     }
     case "salir":
       ejecutar("DELETE FROM sesiones WHERE token=?",token);
-      res.setHeader("Set-Cookie","agrorenta=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"); break;
+      res.setHeader("Set-Cookie","agrorenta=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"+(publica?"; Secure":"")); break;
     case "perfil": {
       rol(usuario);
       const vals=perfil(d);
@@ -214,7 +223,7 @@ function cargarEjemplos() {
     ["Finca La Esperanza","propietario","Sibaté","Propietario",1],["Pedro Martínez","pedro","Soacha","Propietario",0],
     ["Administrador","admin","Soacha","Administrador",1]
   ];
-  for (const [n,c,m,r,a] of ejemplos) insertarUsuario([n,c+"@agrorenta.test","3000000000",m],r,"Campo2026!",a);
+  for (const [n,c,m,r,a] of ejemplos) insertarUsuario([n,c+"@agrorenta.test","3000000000",m],r,process.env.DEMO_PASSWORD || "Campo2026!",a);
   const tractor=["tractor-principal","tractor-frente","tractor-lado","tractor-atras"];
   const equipos=[
     ["Tractor agrícola","Sibaté",250000,"Para preparación de terrenos y labores de cultivo.",["tractor",...tractor]],
@@ -251,7 +260,7 @@ const servidor=createServer(async(req,res)=>{
     const actual=()=>uno("SELECT "+camposUsuario+" FROM usuarios WHERE activo=1 AND id=(SELECT usuario FROM sesiones WHERE token=? AND vence>?)",token,Date.now()) || null;
     if (ruta==="api/estado" && req.method==="GET") return json(200,estado(actual()));
     exigir(req.method==="POST" && req.headers["content-type"]?.startsWith("application/json"),"Petición inválida.",400);
-    exigir(!req.headers.origin || req.headers.origin==="http://"+req.headers.host,"Origen inválido.",403);
+    exigir(!req.headers.origin || req.headers.origin===(origenPublico || "http://"+req.headers.host),"Origen inválido.",403);
     const partes=[]; let bytes=0;
     for await (const parte of req) { bytes+=parte.length; exigir(bytes<=26000000,"Las imágenes exceden el tamaño permitido.",413); partes.push(parte); }
     const datos=JSON.parse(Buffer.concat(partes).toString("utf8"));
@@ -263,4 +272,4 @@ const servidor=createServer(async(req,res)=>{
     json(err.codigo || 400,{error:err.code?.startsWith("ERR_") ? "Revisa los datos enviados." : err.message});
   }
 });
-servidor.listen(puerto,"127.0.0.1",()=>console.log("Abre http://127.0.0.1:"+puerto+" para usar AgroRenta."));
+servidor.listen(puerto,host,()=>console.log("Abre "+(origenPublico || "http://"+host+":"+puerto)+" para usar AgroRenta."));

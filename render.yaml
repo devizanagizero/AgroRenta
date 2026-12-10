@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: agrorenta
+    runtime: node
+    plan: free
+    buildCommand: node --check servidor.js && node --check app.js
+    startCommand: node servidor.js
+    healthCheckPath: /
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: DEMO_PASSWORD
+        sync: false
